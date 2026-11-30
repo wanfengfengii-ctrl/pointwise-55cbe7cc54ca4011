@@ -1,0 +1,16 @@
+{
+  "layout": {
+    "nodes": ["S", "J", "A", "B", "T", "C", "X"],
+    "passages": [
+      {"id": "entry", "source": "S", "target": "J", "open": true},
+      {"id": "right", "source": "J", "target": "B", "open": true},
+      {"id": "left", "source": "J", "target": "A", "open": true},
+      {"id": "right-touch", "source": "B", "target": "T", "open": true},
+      {"id": "left-touch", "source": "A", "target": "T", "open": true},
+      {"id": "touch-talk", "source": "T", "target": "C", "open": true},
+      {"id": "talk-exit", "source": "C", "target": "X", "open": true}
+    ],
+    "sign_positions": [{"id": "J-public", "node": "J", "capacity": "single"}]
+  },
+  "route": {"entry": "S", "stops": ["T", "C"], "exit": "X"}
+}

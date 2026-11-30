@@ -1,0 +1,32 @@
+{
+  "single": {
+    "layout": {
+      "nodes": ["S", "J", "A", "B", "X"],
+      "passages": [
+        {"id": "entry-j", "source": "S", "target": "J", "open": true},
+        {"id": "j-a", "source": "J", "target": "A", "open": true},
+        {"id": "j-b", "source": "J", "target": "B", "open": true},
+        {"id": "a-exit", "source": "A", "target": "X", "open": true},
+        {"id": "b-exit", "source": "B", "target": "X", "open": true}
+      ],
+      "sign_positions": [{"id": "J-public", "node": "J", "capacity": "single"}]
+    },
+    "touch_route": {"entry": "S", "stops": ["A"], "exit": "X"},
+    "talk_route": {"entry": "S", "stops": ["B"], "exit": "X"}
+  },
+  "dual": {
+    "layout": {
+      "nodes": ["S", "K", "A", "B", "X"],
+      "passages": [
+        {"id": "entry-k", "source": "S", "target": "K", "open": true},
+        {"id": "k-a", "source": "K", "target": "A", "open": true},
+        {"id": "k-b", "source": "K", "target": "B", "open": true},
+        {"id": "a-exit", "source": "A", "target": "X", "open": true},
+        {"id": "b-exit", "source": "B", "target": "X", "open": true}
+      ],
+      "sign_positions": [{"id": "K-public", "node": "K", "capacity": "dual"}]
+    },
+    "touch_route": {"entry": "S", "stops": ["A"], "exit": "X"},
+    "talk_route": {"entry": "S", "stops": ["B"], "exit": "X"}
+  }
+}
