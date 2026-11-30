@@ -1,6 +1,7 @@
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 from cards.issuance import CardIssueConflict, issue_card
 from cards.lookup import CARD_SCHEMA
@@ -9,6 +10,25 @@ from closing.eligibility import CloseBlocked
 from closing.freeze import close_gallery
 from closing.history import REPORT_SCHEMA, ReportNotFound, read_report
 from closing.transactions import GalleryDatabase
+from junction.records import (
+    JunctionConflict,
+    JunctionPending,
+    SETTINGS_SCHEMA,
+    TURNOUT_SCHEMA,
+    UnknownTicket,
+    DEFAULT_POLICY,
+    POLICIES,
+    establish_policy,
+)
+from junction.service import (
+    abandon_ticket,
+    flip_turnout,
+    install_turnout,
+    prepare_ticket,
+    read_start,
+    start_ticket,
+)
+from junction.turnout import TurnoutConflict
 from layout.editions import LAYOUT_SCHEMA, EditionNotFound, freeze_layout
 from layout.nodes import require_node_id
 from routes.commitments import ROUTE_SCHEMA, RouteNotFound
@@ -18,19 +38,26 @@ from visits.admission import UnknownCard
 from visits.departure import DEPARTURE_SCHEMA
 from visits.guidance import WrongTurn
 from visits.journal import VISIT_SCHEMA
-from visits.movement import VisitConflict, advance_visit
+from visits.movement import VisitConflict, VisitPending, advance_visit
 
 
-_NOT_FOUND = (EditionNotFound, RouteNotFound, SessionNotFound, UnknownCard, ReportNotFound)
-_CONFLICT = (RouteConflict, OpeningConflict, CardIssueConflict, WrongTurn, VisitConflict)
-_POST_PATHS = {'/layouts/freeze', '/routes', '/open', '/cards/issue', '/visits/step', '/close'}
+_NOT_FOUND = (EditionNotFound, RouteNotFound, SessionNotFound, UnknownCard, ReportNotFound,
+              UnknownTicket)
+_CONFLICT = (RouteConflict, OpeningConflict, CardIssueConflict, WrongTurn, VisitConflict,
+             TurnoutConflict, JunctionConflict)
+_PENDING = (VisitPending, JunctionPending)
+_POST_PATHS = {
+    '/layouts/freeze', '/routes', '/open', '/cards/issue', '/visits/step', '/close',
+    '/junction/install', '/junction/prepare', '/junction/start', '/junction/abandon',
+    '/junction/flip',
+}
 
 
 def initialize_database(path):
     database = GalleryDatabase(path)
     database.initialize((
         LAYOUT_SCHEMA, ROUTE_SCHEMA, OPENING_SCHEMA, CARD_COUNTER_SCHEMA, CARD_SCHEMA,
-        VISIT_SCHEMA, DEPARTURE_SCHEMA, REPORT_SCHEMA,
+        VISIT_SCHEMA, DEPARTURE_SCHEMA, REPORT_SCHEMA, SETTINGS_SCHEMA, TURNOUT_SCHEMA,
     ))
     return database
 
@@ -48,7 +75,8 @@ def _dispatch_post(connection, path, payload):
     if path == '/routes':
         return plan_route(connection, _number(payload, 'edition_id'), payload)
     if path == '/open':
-        return open_gallery(connection, _number(payload, 'route_id'), payload.get('installed_signs'))
+        return open_gallery(connection, _number(payload, 'route_id'),
+                            payload.get('installed_signs'), payload.get('turnout'))
     if path == '/cards/issue':
         return issue_card(
             connection, _number(payload, 'session_id'),
@@ -56,11 +84,35 @@ def _dispatch_post(connection, path, payload):
             require_node_id(payload.get('batch', 'default'), 'batch'),
         )
     if path == '/visits/step':
+        start_id = payload.get('start_id')
+        if start_id is not None:
+            start_id = require_node_id(start_id, 'start_id')
         return advance_visit(
             connection, require_node_id(payload.get('card_id'), 'card_id'),
-            require_node_id(payload.get('next'), 'next'),
+            require_node_id(payload.get('next'), 'next'), start_id,
         )
+    if path in _JUNCTION_POSTS:
+        return _Plain(_JUNCTION_POSTS[path](connection, payload))
     return close_gallery(connection, _number(payload, 'session_id'))
+
+
+_JUNCTION_POSTS = {
+    '/junction/install': install_turnout,
+    '/junction/prepare': prepare_ticket,
+    '/junction/start': start_ticket,
+    '/junction/abandon': abandon_ticket,
+    '/junction/flip': flip_turnout,
+}
+
+
+class _Plain:
+    """Adapt a plain JSON mapping to the ``to_payload`` dispatch convention."""
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def to_payload(self):
+        return self.payload
 
 
 class GalleryRequestHandler(BaseHTTPRequestHandler):
@@ -96,6 +148,8 @@ class GalleryRequestHandler(BaseHTTPRequestHandler):
                 result = _dispatch_post(connection, path, payload).to_payload()
         except CloseBlocked as error:
             self._reply(409, {'error': str(error), 'pending_cards': list(error.pending_cards)})
+        except _PENDING as error:
+            self._reply(202, error.payload)
         except _CONFLICT as error:
             self._reply(409, {'error': str(error)})
         except _NOT_FOUND as error:
@@ -106,9 +160,12 @@ class GalleryRequestHandler(BaseHTTPRequestHandler):
             self._reply(200, result)
 
     def do_GET(self):
-        path = self.path.partition('?')[0]
+        path, _, query = self.path.partition('?')
         if path == '/health':
             self._reply(200, {'ready': True})
+            return
+        if path == '/junction/start':
+            self._answer_start(query)
             return
         parts = path.split('/')
         if len(parts) != 3 or parts[1] != 'reports' or not parts[2]:
@@ -122,11 +179,31 @@ class GalleryRequestHandler(BaseHTTPRequestHandler):
         else:
             self._reply(200, report)
 
+    def _answer_start(self, query):
+        values = parse_qs(query).get('start_id')
+        try:
+            if not values:
+                raise ValueError('a start_id query parameter is required')
+            with self.server.database.read() as connection:
+                payload, status = read_start(connection, values[0])
+        except _PENDING as error:
+            self._reply(202, error.payload)
+        except _CONFLICT as error:
+            self._reply(409, {'error': str(error)})
+        except _NOT_FOUND as error:
+            self._reply(404, {'error': str(error)})
+        except ValueError as error:
+            self._reply(400, {'error': str(error)})
+        else:
+            self._reply(status, payload)
 
-def make_server(path, port=0, *, host='127.0.0.1'):
+
+def make_server(path, port=0, *, host='127.0.0.1', policy=None):
     if host != '127.0.0.1':
         raise ValueError('gallery listener must use 127.0.0.1')
     database = initialize_database(path)
+    with database.write() as connection:
+        establish_policy(connection, policy or DEFAULT_POLICY)
     server = ThreadingHTTPServer((host, port), GalleryRequestHandler)
     server.database = database
     return server
@@ -137,10 +214,12 @@ def main(argv=None):
     parser.add_argument('--db', required=True)
     parser.add_argument('--host', choices=('127.0.0.1',), default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8765)
+    parser.add_argument('--policy', choices=POLICIES, default=None,
+                        help='turnout preparation policy published by this venue')
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error('--port must be between 0 and 65535')
-    with make_server(args.db, args.port, host=args.host) as server:
+    with make_server(args.db, args.port, host=args.host, policy=args.policy) as server:
         host, port = server.server_address
         print(json.dumps({'host': host, 'port': port}), flush=True)
         try:

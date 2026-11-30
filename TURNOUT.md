@@ -36,6 +36,12 @@
 
 另开一场，让甲只领 A 预备号，丙已向 A 实起步并尚未到站，再请求翻牌。保护预备号的口径此时待办，甲放弃或起步后按原号可翻成。翻牌停用口径此时翻成，甲的旧号不得首次起步。丙的 A 原执在两种口径下均可延后报到。用 `merge=C` 试办同一组支路时，T 落在汇合前，开馆应拒绝。
 
+## 本工程实现
+
+- 现场办理由 `junction/` 承载，与馆务共用同一数据库；`python3 -B -m junction.http_desk --db gallery.sqlite3 --port 8766` 单独启动岔口台，可在馆务停机期间继续办理装牌、领号、起步、放弃和翻牌。
+- `policy` 由本场馆在首次建库时固定，两种口径可通过启动参数选择：`python3 -B -m routes.http_service --db ... --policy honor_preparation`（或 `expire_preparation`）。默认 `honor_preparation`。取值存于同一库的 `service_settings`，之后各台沿用，全服务只有一种口径。
+- `turnout` 的原始件以 `turnout_issues` 记录，装妥件以 `turnout_installs` 记录，二者须一致；测试覆盖开馆输出、两向报到、跨进程停机、两种口径与拒绝路径（`tests/test_turnout.py`、`tests/test_turnout_desks.py`、`tests/test_turnout_policy.py`）。
+
 ## 既有本地夹具
 
 馆务沿用原启动入口。样例夹具可以让原馆务服务停机或重开，以复演现场独立办理。

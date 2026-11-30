@@ -1,6 +1,9 @@
 import json
 from dataclasses import dataclass
 
+from junction.records import TurnoutDetail, store_issue
+from junction.turnout import TurnoutConflict, parse_turnout, validate_turnout
+from layout.editions import get_edition
 from routes.commitments import get_route_commitment
 from routes.sign_orders import SignOrder, SignOrderConflict, compare_installed_signs
 
@@ -36,17 +39,46 @@ class OpenSession:
         }
 
 
-def open_gallery(connection, route_id, installed):
+@dataclass(frozen=True)
+class OpenResult:
+    session: OpenSession
+    turnout: TurnoutDetail | None = None
+
+    def to_payload(self):
+        payload = self.session.to_payload()
+        if self.turnout is not None:
+            payload['turnout'] = self.turnout.to_payload()
+        return payload
+
+
+def open_gallery(connection, route_id, installed, turnout=None):
     commitment = get_route_commitment(connection, route_id)
     try:
         accepted = compare_installed_signs(commitment.sign_order, installed)
     except SignOrderConflict as error:
         raise OpeningConflict(str(error)) from error
+
+    request = detail = None
+    if turnout is not None:
+        request = parse_turnout(turnout)
+        edition = get_edition(connection, commitment.edition_id)
+        rehearsal = OpenSession(0, route_id, accepted)
+        try:
+            junction, initial, _, _ = validate_turnout(edition, rehearsal, commitment, request)
+        except TurnoutConflict as error:
+            raise OpeningConflict(str(error)) from error
+
     inserted = connection.execute(
         'INSERT INTO open_sessions (route_id, installed_signs) VALUES (?, ?)',
         (route_id, json.dumps(accepted.to_payload(), ensure_ascii=False)),
     )
-    return OpenSession(inserted.lastrowid, route_id, accepted)
+    session = OpenSession(inserted.lastrowid, route_id, accepted)
+    if request is None:
+        return OpenResult(session)
+    detail = TurnoutDetail(session.session_id, request.sign_id, junction, initial,
+                           request.alternate, request.merge)
+    store_issue(connection, detail)
+    return OpenResult(session, detail)
 
 
 def get_open_session(connection, session_id):
